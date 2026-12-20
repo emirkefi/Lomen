@@ -1,5 +1,6 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use omend_ipc::{
@@ -11,6 +12,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
+static IS_CONNECTED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_connected() -> bool {
+    IS_CONNECTED.load(Ordering::Relaxed)
+}
 
 pub fn resolve_socket_path() -> PathBuf {
     if let Ok(env_path) = std::env::var(SOCKET_ENV_VAR) {
@@ -23,6 +29,46 @@ pub fn resolve_socket_path() -> PathBuf {
         return mock_path;
     }
     PathBuf::from(DEFAULT_SOCKET_PATH)
+}
+
+/// Spawn a local `omend --mock` process for safe unprivileged testing when no daemon is running.
+pub fn spawn_local_mock_daemon() -> Result<String, String> {
+    let mock_socket = "/tmp/omend-mock.sock";
+    if PathBuf::from(mock_socket).exists() {
+        return Ok(mock_socket.to_string());
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("omend"));
+            // Typical workspace layout: gui/src-tauri/target/debug/omendeck -> ../../../target/debug/omend
+            candidates.push(dir.join("../../../../target/debug/omend"));
+            candidates.push(dir.join("../../../../target/release/omend"));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("target/debug/omend"));
+        candidates.push(cwd.join("../target/debug/omend"));
+        candidates.push(cwd.join("target/release/omend"));
+        candidates.push(cwd.join("../target/release/omend"));
+    }
+    candidates.push(PathBuf::from("omend"));
+
+    let bin = candidates
+        .into_iter()
+        .find(|p| p.as_os_str() == "omend" || p.exists())
+        .ok_or_else(|| "Could not locate `omend` binary. Run `cargo build -p omend` first.".to_string())?;
+
+    Command::new(&bin)
+        .args(["--mock", "--socket", mock_socket])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {}: {e}", bin.display()))?;
+
+    Ok(mock_socket.to_string())
 }
 
 pub async fn send_rpc(method: &str, params: Value) -> Result<Value, String> {
@@ -70,6 +116,7 @@ pub fn spawn_event_stream(app: AppHandle) {
             let socket = resolve_socket_path();
             match UnixStream::connect(&socket).await {
                 Ok(stream) => {
+                    IS_CONNECTED.store(true, Ordering::Relaxed);
                     let _ = app.emit(
                         "omend://connection",
                         json!({ "connected": true, "socket": socket.display().to_string() }),
@@ -114,12 +161,14 @@ pub fn spawn_event_stream(app: AppHandle) {
                         }
                     }
 
+                    IS_CONNECTED.store(false, Ordering::Relaxed);
                     let _ = app.emit(
                         "omend://connection",
                         json!({ "connected": false, "socket": socket.display().to_string() }),
                     );
                 }
                 Err(_) => {
+                    IS_CONNECTED.store(false, Ordering::Relaxed);
                     let _ = app.emit(
                         "omend://connection",
                         json!({ "connected": false, "socket": socket.display().to_string() }),
@@ -127,7 +176,7 @@ pub fn spawn_event_stream(app: AppHandle) {
                 }
             }
 
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
 }

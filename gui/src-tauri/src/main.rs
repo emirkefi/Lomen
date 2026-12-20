@@ -20,7 +20,31 @@ fn get_socket_path() -> String {
     ipc_client::resolve_socket_path().display().to_string()
 }
 
+#[tauri::command]
+fn get_connection_status() -> Value {
+    json!({
+        "connected": ipc_client::is_connected(),
+        "socket": ipc_client::resolve_socket_path().display().to_string()
+    })
+}
+
+#[tauri::command]
+fn start_mock_daemon() -> Result<String, String> {
+    ipc_client::spawn_local_mock_daemon()
+}
+
 fn main() {
+    // Workaround for WebKitGTK 4.1 blank/broken rendering on Wayland + NVIDIA hybrid GPUs.
+    // Must be set before GTK/WebKit initializes.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    {
+        // SAFETY: Called single-threaded at process startup before spawning threads or GTK init.
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
     tauri::Builder::default()
         .setup(|app| {
             let handle = app.handle().clone();
@@ -115,7 +139,12 @@ fn main() {
                 api.prevent_close();
             }
         })
-        .invoke_handler(tauri::generate_handler![rpc_call, get_socket_path])
+        .invoke_handler(tauri::generate_handler![
+            rpc_call,
+            get_socket_path,
+            get_connection_status,
+            start_mock_daemon
+        ])
         .run(tauri::generate_context!())
         .expect("error while running OmenDeck Tauri application");
 }

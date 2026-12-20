@@ -43,6 +43,27 @@ export async function getSocketPath(): Promise<string> {
   return "browser-preview://mock";
 }
 
+export async function getConnectionStatus(): Promise<{
+  connected: boolean;
+  socket: string;
+}> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<{ connected: boolean; socket: string }>(
+      "get_connection_status"
+    );
+  }
+  return { connected: true, socket: "browser-preview://mock" };
+}
+
+export async function startMockDaemon(): Promise<string> {
+  if (isTauriRuntime()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<string>("start_mock_daemon");
+  }
+  return "browser-preview://mock";
+}
+
 export interface StreamHandlers {
   onTelemetry: (frame: TelemetryFrame) => void;
   onConnection: (info: { connected: boolean; socket: string }) => void;

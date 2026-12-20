@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Fan,
   Keyboard,
   LayoutDashboard,
+  Play,
+  RefreshCw,
   Sparkles,
   Terminal,
   Zap,
@@ -21,7 +24,14 @@ import type {
   PowerConfig,
   TelemetryFrame,
 } from "../../shared/ts/ipc";
-import { getSocketPath, rpcCall, subscribeDaemonStream } from "./lib/ipc";
+import {
+  getConnectionStatus,
+  getSocketPath,
+  isTauriRuntime,
+  rpcCall,
+  startMockDaemon,
+  subscribeDaemonStream,
+} from "./lib/ipc";
 import { OverviewView } from "./views/OverviewView";
 import { FanStudioView } from "./views/FanStudioView";
 import { PowerGpuView } from "./views/PowerGpuView";
@@ -94,6 +104,8 @@ export const App: React.FC = () => {
   const [reduceMotion, setReduceMotion] = useState<boolean>(false);
   const [connected, setConnected] = useState<boolean>(false);
   const [socketPath, setSocketPath] = useState<string>("/run/omend/omend.sock");
+  const [rpcError, setRpcError] = useState<string | null>(null);
+  const [startingMock, setStartingMock] = useState<boolean>(false);
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame | null>(null);
   const [history, setHistory] = useState<Array<{ cpu: number; gpu: number }>>([]);
@@ -108,32 +120,71 @@ export const App: React.FC = () => {
   const [logs, setLogs] = useState<DaemonLogEntry[]>([]);
 
   const hydrateState = useCallback(async () => {
-    try {
-      const [sock, caps, doc, prof, fan, power, gpu, rgb, keyAct, recentLogs] =
-        await Promise.all([
-          getSocketPath(),
-          rpcCall<CapabilityManifest>("system.capabilities"),
-          rpcCall<DoctorReport>("system.doctor"),
-          rpcCall<{ profile: PerformanceProfile }>("profile.get"),
-          rpcCall<FanConfig>("fan.get_config"),
-          rpcCall<PowerConfig>("power.get_config"),
-          rpcCall<GpuStatus>("gpu.get_status"),
-          rpcCall<LightingConfig>("lighting.get_config"),
-          rpcCall<{ action: OmenKeyAction }>("omen_key.get_action"),
-          rpcCall<DaemonLogEntry[]>("logs.recent", { limit: 100 }),
-        ]);
-      setSocketPath(sock);
-      setCapabilities(caps);
-      setDoctor(doc);
-      setProfile(prof.profile);
-      setFanConfig(fan);
-      setPowerConfig(power);
-      setGpuStatus(gpu);
-      setLighting(rgb);
-      setOmenKeyAction(keyAct.action);
-      setLogs(recentLogs);
-    } catch {
-      // Daemon may still be starting; reconnect loop will hydrate once online
+    const [connRes, sockRes] = await Promise.allSettled([
+      getConnectionStatus(),
+      getSocketPath(),
+    ]);
+    if (connRes.status === "fulfilled") {
+      setConnected(connRes.value.connected);
+      setSocketPath(connRes.value.socket);
+    } else if (sockRes.status === "fulfilled") {
+      setSocketPath(sockRes.value);
+    }
+
+    // Use allSettled so unsupported hardware endpoints on a real laptop never abort hydration.
+    const results = await Promise.allSettled([
+      rpcCall<CapabilityManifest>("system.capabilities"),
+      rpcCall<DoctorReport>("system.doctor"),
+      rpcCall<{ profile: PerformanceProfile }>("profile.get"),
+      rpcCall<FanConfig>("fan.get_config"),
+      rpcCall<PowerConfig>("power.get_config"),
+      rpcCall<GpuStatus>("gpu.get_status"),
+      rpcCall<LightingConfig>("lighting.get_config"),
+      rpcCall<{ action: OmenKeyAction }>("omen_key.get_action"),
+      rpcCall<DaemonLogEntry[]>("logs.recent", { limit: 100 }),
+    ]);
+
+    let anySuccess = false;
+    if (results[0].status === "fulfilled") {
+      setCapabilities(results[0].value);
+      anySuccess = true;
+    }
+    if (results[1].status === "fulfilled") {
+      setDoctor(results[1].value);
+      anySuccess = true;
+    }
+    if (results[2].status === "fulfilled") {
+      setProfile(results[2].value.profile);
+      anySuccess = true;
+    }
+    if (results[3].status === "fulfilled") {
+      setFanConfig(results[3].value);
+      anySuccess = true;
+    }
+    if (results[4].status === "fulfilled") {
+      setPowerConfig(results[4].value);
+      anySuccess = true;
+    }
+    if (results[5].status === "fulfilled") {
+      setGpuStatus(results[5].value);
+      anySuccess = true;
+    }
+    if (results[6].status === "fulfilled") {
+      setLighting(results[6].value);
+      anySuccess = true;
+    }
+    if (results[7].status === "fulfilled") {
+      setOmenKeyAction(results[7].value.action);
+      anySuccess = true;
+    }
+    if (results[8].status === "fulfilled") {
+      setLogs(results[8].value);
+      anySuccess = true;
+    }
+
+    if (anySuccess) {
+      setConnected(true);
+      setRpcError(null);
     }
   }, []);
 
@@ -145,10 +196,12 @@ export const App: React.FC = () => {
         setConnected(info.connected);
         setSocketPath(info.socket);
         if (info.connected) {
+          setRpcError(null);
           void hydrateState();
         }
       },
       onTelemetry: (frame) => {
+        setConnected(true);
         setTelemetry(frame);
         setProfile(frame.profile);
         setHistory((prev) => {
@@ -163,45 +216,84 @@ export const App: React.FC = () => {
     return () => cleanup?.();
   }, [hydrateState]);
 
+  const runRpc = async <T,>(fn: () => Promise<T>): Promise<T | null> => {
+    try {
+      setRpcError(null);
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRpcError(msg);
+      return null;
+    }
+  };
+
+  const handleStartMockDaemon = async () => {
+    setStartingMock(true);
+    setRpcError(null);
+    try {
+      const sock = await startMockDaemon();
+      setSocketPath(sock);
+      setTimeout(() => {
+        void hydrateState();
+      }, 650);
+    } catch (err) {
+      setRpcError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setStartingMock(false);
+    }
+  };
+
   const handleSelectProfile = async (next: PerformanceProfile) => {
     setProfile(next);
-    await rpcCall("profile.set", { profile: next });
+    await runRpc(() => rpcCall("profile.set", { profile: next }));
   };
 
   const handleSaveFan = async (cfg: FanConfig) => {
-    const applied = await rpcCall<FanConfig>("fan.set_config", { config: cfg });
-    setFanConfig(applied);
+    const applied = await runRpc(() =>
+      rpcCall<FanConfig>("fan.set_config", { config: cfg })
+    );
+    if (applied) setFanConfig(applied);
   };
 
   const handleSetTdp = async (pl1: number, pl2: number) => {
-    const applied = await rpcCall<PowerConfig>("power.set_tdp", {
-      cpu_pl1_watts: pl1,
-      cpu_pl2_watts: pl2,
-    });
-    setPowerConfig(applied);
+    const applied = await runRpc(() =>
+      rpcCall<PowerConfig>("power.set_tdp", {
+        cpu_pl1_watts: pl1,
+        cpu_pl2_watts: pl2,
+      })
+    );
+    if (applied) setPowerConfig(applied);
   };
 
   const handleSetBattery = async (enabled: boolean, pct: number) => {
-    const applied = await rpcCall<PowerConfig>("power.set_battery_limit", {
-      enabled,
-      limit_pct: pct,
-    });
-    setPowerConfig(applied);
+    const applied = await runRpc(() =>
+      rpcCall<PowerConfig>("power.set_battery_limit", {
+        enabled,
+        limit_pct: pct,
+      })
+    );
+    if (applied) setPowerConfig(applied);
   };
 
   const handleSetGpuMux = async (mode: GpuMuxMode) => {
-    const status = await rpcCall<GpuStatus>("gpu.set_mux_mode", { mode });
-    setGpuStatus(status);
+    const status = await runRpc(() =>
+      rpcCall<GpuStatus>("gpu.set_mux_mode", { mode })
+    );
+    if (status) setGpuStatus(status);
   };
 
   const handleSaveLighting = async (cfg: LightingConfig) => {
-    const applied = await rpcCall<LightingConfig>("lighting.set_config", { config: cfg });
-    setLighting(applied);
+    const applied = await runRpc(() =>
+      rpcCall<LightingConfig>("lighting.set_config", { config: cfg })
+    );
+    if (applied) setLighting(applied);
   };
 
   const handleSaveOmenKey = async (action: OmenKeyAction) => {
-    const res = await rpcCall<{ action: OmenKeyAction }>("omen_key.set_action", { action });
-    setOmenKeyAction(res.action);
+    const res = await runRpc(() =>
+      rpcCall<{ action: OmenKeyAction }>("omen_key.set_action", { action })
+    );
+    if (res) setOmenKeyAction(res.action);
   };
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
@@ -291,13 +383,78 @@ export const App: React.FC = () => {
                 BOARD {doctor.board_name}
               </span>
             )}
-            <span className={`badge ${capabilities?.mock_mode ? "warn" : "ok"}`}>
-              {capabilities?.mock_mode ? "SIMULATED HARDWARE" : "LIVE HARDWARE"}
+            <span className={`badge ${!connected ? "danger" : capabilities?.mock_mode ? "warn" : "ok"}`}>
+              {!connected
+                ? "DAEMON DISCONNECTED"
+                : capabilities?.mock_mode
+                  ? "SIMULATED HARDWARE"
+                  : "LIVE HARDWARE"}
             </span>
           </div>
         </header>
 
         <section className="content-scroll">
+          {!connected && isTauriRuntime() && (
+            <div
+              className="watchdog-banner"
+              style={{
+                justifyContent: "space-between",
+                background: "rgba(245, 158, 11, 0.12)",
+                borderColor: "rgba(245, 158, 11, 0.45)",
+                color: "#fde68a",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <AlertTriangle size={18} />
+                <div>
+                  <strong>omend daemon is not running</strong>{" "}
+                  <span className="mono" style={{ fontSize: 11.5, opacity: 0.85 }}>
+                    ({socketPath})
+                  </span>
+                  <div style={{ fontSize: 12, opacity: 0.85, marginTop: 2 }}>
+                    Start the system daemon (<code>sudo systemctl start omend</code>) or launch local mock mode for testing.
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void hydrateState()}
+                >
+                  <RefreshCw size={13} /> Retry
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={startingMock}
+                  onClick={() => void handleStartMockDaemon()}
+                >
+                  <Play size={13} /> {startingMock ? "Starting..." : "Start Mock Daemon"}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {rpcError && (
+            <div
+              className="watchdog-banner"
+              style={{ justifyContent: "space-between" }}
+            >
+              <span>
+                <strong>IPC Error:</strong> {rpcError}
+              </span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setRpcError(null)}
+                style={{ padding: "4px 10px", fontSize: 11 }}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {tab === "overview" && (
             <OverviewView
               telemetry={telemetry}
