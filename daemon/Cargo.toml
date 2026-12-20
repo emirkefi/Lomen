@@ -1,0 +1,27 @@
+[package]
+name = "omend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Privileged hardware control daemon and CLI for OmenDeck"
+
+[[bin]]
+name = "omend"
+path = "src/main.rs"
+
+[[bin]]
+name = "omenctl"
+path = "src/bin/omenctl.rs"
+
+[dependencies]
+omend-ipc = { path = "../shared/omend-ipc" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+chrono.workspace = true
+libc = "0.2"

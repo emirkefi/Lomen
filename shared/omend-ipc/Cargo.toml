@@ -3,10 +3,10 @@ name = "omend-ipc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Shared typed JSON-RPC 2.0 IPC protocol schema for OmenDeck (omend <-> GUI/CLI)"
 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 chrono.workspace = true
