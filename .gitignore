@@ -1,0 +1,24 @@
+# Rust
+/target/
+**/target/
+Cargo.lock
+
+# Node / Frontend / Tauri
+node_modules/
+gui/node_modules/
+gui/dist/
+gui/src-tauri/target/
+gui/src-tauri/gen/
+
+# OS & Editors
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Runtime / Local Dev
+*.sock
+*.log
+.env
+.env.local

@@ -1,0 +1,40 @@
+# Maintainer: OmenDeck Contributors <https://github.com/emirkefi/Lomen>
+pkgname=omendeck-git
+pkgver=0.1.0.r0
+pkgrel=1
+pkgdesc="Open-source HP OMEN Gaming Hub replacement for Linux (privileged daemon + Tauri desktop GUI)"
+arch=('x86_64')
+url="https://github.com/emirkefi/Lomen"
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator')
+makedepends=('rust' 'cargo' 'nodejs' 'npm' 'git')
+optdepends=(
+    'supergfxctl: Hybrid/Dedicated GPU MUX switching'
+    'envycontrol: Alternative NVIDIA Optimus switching'
+    'ryzenadj: AMD Ryzen CPU TDP control'
+    'nvidia-utils: NVIDIA GPU telemetry via nvidia-smi'
+)
+provides=('omend' 'omenctl' 'omendeck')
+conflicts=('omend' 'omendeck')
+source=("git+https://github.com/emirkefi/Lomen.git")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/Lomen"
+    cargo build --release --workspace
+    cd "$srcdir/Lomen/gui"
+    npm ci
+    npm run tauri build -- --no-bundle
+}
+
+package() {
+    cd "$srcdir/Lomen"
+    install -Dm755 target/release/omend "$pkgdir/usr/bin/omend"
+    install -Dm755 target/release/omenctl "$pkgdir/usr/bin/omenctl"
+    install -Dm755 gui/src-tauri/target/release/omendeck "$pkgdir/usr/bin/omendeck"
+
+    install -Dm644 systemd/omend.service "$pkgdir/usr/lib/systemd/system/omend.service"
+    install -Dm644 systemd/omend-sysusers.conf "$pkgdir/usr/lib/sysusers.d/omend.conf"
+    install -Dm644 systemd/omend-tmpfiles.conf "$pkgdir/usr/lib/tmpfiles.d/omend.conf"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

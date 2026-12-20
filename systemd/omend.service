@@ -1,0 +1,29 @@
+[Unit]
+Description=OmenDeck Hardware Control Daemon (omend)
+Documentation=https://github.com/emirkefi/Lomen
+After=local-fs.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/omend --socket /run/omend/omend.sock --group omend
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=5s
+
+# Privilege & runtime directory management
+RuntimeDirectory=omend
+RuntimeDirectoryMode=0755
+StateDirectory=omend
+StateDirectoryMode=0750
+
+# Hardening (retains sysfs/WMI/evdev write capabilities)
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=false
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target
