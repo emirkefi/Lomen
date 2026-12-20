@@ -1,0 +1,12 @@
+[package]
+name = "lomen-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Frozen cross-platform JSON-RPC 2.0 protocol for Lomen (lomend <-> GUI/CLI)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

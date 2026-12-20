@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import type { FanCurvePoint } from "../../../shared/ts/ipc";
+import type { FanCurvePoint } from "../../../shared/protocol/ts/protocol";
 
 interface FanCurveEditorProps {
   points: FanCurvePoint[];

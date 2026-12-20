@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Check, Copy, Cpu, FileCode2, RefreshCw, Terminal } from "lucide-react";
-import type { DaemonLogEntry, DoctorReport } from "../../../shared/ts/ipc";
+import type { DaemonLogEntry, DoctorReport } from "../../../shared/protocol/ts/protocol";
 
 interface DiagnosticsViewProps {
   doctor: DoctorReport | null;
@@ -19,7 +19,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
 
   const copyReport = async () => {
     const report = [
-      "### OmenDeck Diagnostic Report",
+      "### Lomen Diagnostic Report",
       "```json",
       JSON.stringify({ socketPath, doctor, recentLogs: logs.slice(-25) }, null, 2),
       "```",
@@ -39,7 +39,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
       <div className="card">
         <div className="card-header">
           <div className="card-title">
-            <Cpu size={14} color="#0ea5e9" /> Hardware Probe & DMI Identity ("Nerd Mode")
+            <Cpu size={14} color="#0ea5e9" /> Hardware Probe & System Identity
           </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button type="button" className="btn" onClick={() => void onRefresh()}>
@@ -57,23 +57,32 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <Row label="Product Name" value={doctor.product_name} />
               <Row label="DMI Board ID" value={`${doctor.board_vendor} / ${doctor.board_name}`} />
-              <Row label="Kernel" value={doctor.kernel_version} />
-              <Row label="IPC Socket" value={socketPath} />
-              <Row label="Daemon / IPC" value={`v${doctor.daemon_version} (proto ${doctor.protocol_version})`} />
+              <Row label="OS / Kernel" value={`${doctor.os} · ${doctor.kernel_or_build}`} />
+              <Row label="IPC Endpoint" value={socketPath} />
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <Row label="hp-wmi Module" value={doctor.hp_wmi_loaded ? "Loaded" : "Not Loaded"} />
               <Row
-                label="power-profiles-daemon"
-                value={doctor.power_profiles_daemon_active ? "Active (Coexistence Mode)" : "Inactive"}
+                label="Daemon / Protocol"
+                value={`v${doctor.daemon_version} (proto ${doctor.protocol_version})`}
               />
-              <Row label="RAPL Path" value={doctor.rapl_path ?? "Not detected"} />
-              <Row label="GPU Backend" value={doctor.gpu_backend} />
-              <Row label="OMEN Key evdev" value={doctor.omen_key_device ?? "Not detected"} />
+              <Row
+                label="Supported Profiles"
+                value={doctor.capabilities.supported_profiles.join(", ") || "none"}
+              />
+              <Row
+                label="GPU MUX Modes"
+                value={doctor.capabilities.gpu_mux_modes.join(", ") || "none"}
+              />
+              <Row
+                label="RGB Zones"
+                value={`${doctor.capabilities.rgb_zones}`}
+              />
             </div>
           </div>
         ) : (
-          <div style={{ color: "#64748b", fontSize: 13 }}>Waiting for `system.doctor` response...</div>
+          <div style={{ color: "#64748b", fontSize: 13 }}>
+            Waiting for `system.doctor` response...
+          </div>
         )}
 
         {doctor && doctor.warnings.length > 0 && (
@@ -97,39 +106,20 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({
         )}
       </div>
 
-      {/* Detected hwmon nodes */}
+      {/* Active Hardware Adapters */}
       <div className="card">
         <div className="card-header">
           <div className="card-title">
-            <FileCode2 size={14} color="#10b981" /> Detected `/sys/class/hwmon` Nodes
+            <FileCode2 size={14} color="#10b981" /> Active Hardware Adapters
           </div>
-          <span className="badge mono">{doctor?.hwmon_nodes.length ?? 0} nodes</span>
+          <span className="badge mono">{doctor?.active_adapters.length ?? 0} adapters</span>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {(doctor?.hwmon_nodes ?? []).map((n) => (
-            <div
-              key={n.path}
-              style={{
-                padding: "10px 12px",
-                borderRadius: 10,
-                background: "#0a0d14",
-                border: "1px solid rgba(255,255,255,0.06)",
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                gap: 12,
-              }}
-            >
-              <div>
-                <div className="mono" style={{ fontSize: 12.5, color: "#f8fafc" }}>
-                  {n.name} <span style={{ color: "#64748b" }}>({n.path})</span>
-                </div>
-                <div className="mono" style={{ fontSize: 11, color: "#94a3b8", marginTop: 3 }}>
-                  {n.sensors.join(", ") || "no temp/fan/pwm sensors"}
-                </div>
-              </div>
-            </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {(doctor?.active_adapters ?? []).map((adapter) => (
+            <span key={adapter} className="badge ok mono">
+              {adapter}
+            </span>
           ))}
         </div>
       </div>

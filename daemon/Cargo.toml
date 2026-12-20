@@ -1,21 +1,18 @@
 [package]
-name = "omend"
+name = "lomend"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Privileged hardware control daemon and CLI for OmenDeck"
+description = "Cross-platform hardware control daemon for Lomen"
+autobins = false
 
 [[bin]]
-name = "omend"
+name = "lomend"
 path = "src/main.rs"
 
-[[bin]]
-name = "omenctl"
-path = "src/bin/omenctl.rs"
-
 [dependencies]
-omend-ipc = { path = "../shared/omend-ipc" }
+lomen-protocol = { path = "../shared/protocol" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -24,4 +21,6 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 clap.workspace = true
 chrono.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"

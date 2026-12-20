@@ -6,7 +6,7 @@ import type {
   FanCurvePoint,
   FanMode,
   TelemetryFrame,
-} from "../../../shared/ts/ipc";
+} from "../../../shared/protocol/ts/protocol";
 import { FanCurveEditor } from "../components/FanCurveEditor";
 
 interface FanStudioViewProps {
@@ -50,7 +50,9 @@ export const FanStudioView: React.FC<FanStudioViewProps> = ({
   const [activeCurve, setActiveCurve] = useState<"cpu" | "gpu">("cpu");
   const [saving, setSaving] = useState(false);
 
-  const canControl = capabilities?.fan_manual_control !== false;
+  const canManual = capabilities?.fan_manual_control !== false;
+  const canCurve = capabilities?.fan_curve_control !== false;
+  const canControl = canManual || canCurve;
 
   const setMode = async (mode: FanMode) => {
     const next = { ...draft, mode };

@@ -2,7 +2,7 @@
 
 mod ipc_client;
 
-use omend_ipc::methods;
+use lomen_protocol::methods;
 use serde_json::{json, Value};
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -51,7 +51,7 @@ fn main() {
             ipc_client::spawn_event_stream(handle.clone());
 
             // Build System Tray with quick-switch performance profiles
-            let show_i = MenuItem::with_id(app, "show", "Show OmenDeck", true, None::<&str>)?;
+            let show_i = MenuItem::with_id(app, "show", "Show Lomen", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let eco_i = MenuItem::with_id(app, "profile_eco", "Profile: Eco", true, None::<&str>)?;
             let bal_i =
@@ -64,7 +64,7 @@ fn main() {
                 None::<&str>,
             )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit OmenDeck", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Quit Lomen", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
@@ -74,7 +74,7 @@ fn main() {
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
-                .tooltip("OmenDeck — HP OMEN Hardware Control")
+                .tooltip("Lomen — Hardware Control")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {
@@ -85,7 +85,7 @@ fn main() {
                     "profile_eco" => {
                         tauri::async_runtime::spawn(async {
                             let _ = ipc_client::send_rpc(
-                                methods::PROFILE_SET,
+                                methods::CONTROL_SET_PROFILE,
                                 json!({ "profile": "eco" }),
                             )
                             .await;
@@ -94,7 +94,7 @@ fn main() {
                     "profile_balanced" => {
                         tauri::async_runtime::spawn(async {
                             let _ = ipc_client::send_rpc(
-                                methods::PROFILE_SET,
+                                methods::CONTROL_SET_PROFILE,
                                 json!({ "profile": "balanced" }),
                             )
                             .await;
@@ -103,7 +103,7 @@ fn main() {
                     "profile_performance" => {
                         tauri::async_runtime::spawn(async {
                             let _ = ipc_client::send_rpc(
-                                methods::PROFILE_SET,
+                                methods::CONTROL_SET_PROFILE,
                                 json!({ "profile": "performance" }),
                             )
                             .await;

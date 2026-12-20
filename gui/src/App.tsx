@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -16,14 +16,14 @@ import type {
   DaemonLogEntry,
   DoctorReport,
   FanConfig,
+  GameProfileRule,
   GpuMuxMode,
   GpuStatus,
   LightingConfig,
-  OmenKeyAction,
   PerformanceProfile,
   PowerConfig,
   TelemetryFrame,
-} from "../../shared/ts/ipc";
+} from "../../shared/protocol/ts/protocol";
 import {
   getConnectionStatus,
   getSocketPath,
@@ -103,12 +103,12 @@ export const App: React.FC = () => {
   const [tab, setTab] = useState<TabId>("overview");
   const [reduceMotion, setReduceMotion] = useState<boolean>(false);
   const [connected, setConnected] = useState<boolean>(false);
-  const [socketPath, setSocketPath] = useState<string>("/run/omend/omend.sock");
+  const [socketPath, setSocketPath] = useState<string>("/run/lomend.sock");
   const [rpcError, setRpcError] = useState<string | null>(null);
   const [startingMock, setStartingMock] = useState<boolean>(false);
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame | null>(null);
-  const [history, setHistory] = useState<Array<{ cpu: number; gpu: number }>>([]);
+  const [history, setHistory] = useState<TelemetryFrame[]>([]);
   const [capabilities, setCapabilities] = useState<CapabilityManifest | null>(null);
   const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [profile, setProfile] = useState<PerformanceProfile>("balanced");
@@ -116,8 +116,20 @@ export const App: React.FC = () => {
   const [powerConfig, setPowerConfig] = useState<PowerConfig>(DEFAULT_POWER);
   const [gpuStatus, setGpuStatus] = useState<GpuStatus>(DEFAULT_GPU);
   const [lighting, setLighting] = useState<LightingConfig>(DEFAULT_LIGHTING);
-  const [omenKeyAction, setOmenKeyAction] = useState<OmenKeyAction>("toggle_window");
   const [logs, setLogs] = useState<DaemonLogEntry[]>([]);
+
+  const loadHistory = useCallback(async () => {
+    try {
+      const frames = await rpcCall<TelemetryFrame[]>("telemetry.get_history", {
+        seconds: 300,
+      });
+      if (Array.isArray(frames) && frames.length > 0) {
+        setHistory(frames.slice(-300));
+      }
+    } catch {
+      // History endpoint may be empty on fresh daemon start.
+    }
+  }, []);
 
   const hydrateState = useCallback(async () => {
     const [connRes, sockRes] = await Promise.allSettled([
@@ -131,16 +143,10 @@ export const App: React.FC = () => {
       setSocketPath(sockRes.value);
     }
 
-    // Use allSettled so unsupported hardware endpoints on a real laptop never abort hydration.
     const results = await Promise.allSettled([
-      rpcCall<CapabilityManifest>("system.capabilities"),
+      rpcCall<CapabilityManifest>("system.get_capabilities"),
       rpcCall<DoctorReport>("system.doctor"),
-      rpcCall<{ profile: PerformanceProfile }>("profile.get"),
-      rpcCall<FanConfig>("fan.get_config"),
-      rpcCall<PowerConfig>("power.get_config"),
-      rpcCall<GpuStatus>("gpu.get_status"),
-      rpcCall<LightingConfig>("lighting.get_config"),
-      rpcCall<{ action: OmenKeyAction }>("omen_key.get_action"),
+      rpcCall<TelemetryFrame[]>("telemetry.get_history", { seconds: 300 }),
       rpcCall<DaemonLogEntry[]>("logs.recent", { limit: 100 }),
     ]);
 
@@ -153,32 +159,14 @@ export const App: React.FC = () => {
       setDoctor(results[1].value);
       anySuccess = true;
     }
-    if (results[2].status === "fulfilled") {
-      setProfile(results[2].value.profile);
+    if (results[2].status === "fulfilled" && Array.isArray(results[2].value)) {
+      if (results[2].value.length > 0) {
+        setHistory(results[2].value.slice(-300));
+      }
       anySuccess = true;
     }
-    if (results[3].status === "fulfilled") {
-      setFanConfig(results[3].value);
-      anySuccess = true;
-    }
-    if (results[4].status === "fulfilled") {
-      setPowerConfig(results[4].value);
-      anySuccess = true;
-    }
-    if (results[5].status === "fulfilled") {
-      setGpuStatus(results[5].value);
-      anySuccess = true;
-    }
-    if (results[6].status === "fulfilled") {
-      setLighting(results[6].value);
-      anySuccess = true;
-    }
-    if (results[7].status === "fulfilled") {
-      setOmenKeyAction(results[7].value.action);
-      anySuccess = true;
-    }
-    if (results[8].status === "fulfilled") {
-      setLogs(results[8].value);
+    if (results[3].status === "fulfilled" && Array.isArray(results[3].value)) {
+      setLogs(results[3].value);
       anySuccess = true;
     }
 
@@ -205,8 +193,8 @@ export const App: React.FC = () => {
         setTelemetry(frame);
         setProfile(frame.profile);
         setHistory((prev) => {
-          const next = [...prev, { cpu: frame.cpu_temp_c, gpu: frame.gpu_temp_c }];
-          return next.length > 60 ? next.slice(next.length - 60) : next;
+          const next = [...prev, frame];
+          return next.length > 300 ? next.slice(next.length - 300) : next;
         });
       },
     }).then((fn) => {
@@ -245,19 +233,19 @@ export const App: React.FC = () => {
 
   const handleSelectProfile = async (next: PerformanceProfile) => {
     setProfile(next);
-    await runRpc(() => rpcCall("profile.set", { profile: next }));
+    await runRpc(() => rpcCall("control.set_profile", { profile: next }));
   };
 
   const handleSaveFan = async (cfg: FanConfig) => {
     const applied = await runRpc(() =>
-      rpcCall<FanConfig>("fan.set_config", { config: cfg })
+      rpcCall<FanConfig>("control.set_fan_curve", { config: cfg })
     );
     if (applied) setFanConfig(applied);
   };
 
   const handleSetTdp = async (pl1: number, pl2: number) => {
     const applied = await runRpc(() =>
-      rpcCall<PowerConfig>("power.set_tdp", {
+      rpcCall<PowerConfig>("control.set_cpu_tdp", {
         cpu_pl1_watts: pl1,
         cpu_pl2_watts: pl2,
       })
@@ -267,7 +255,7 @@ export const App: React.FC = () => {
 
   const handleSetBattery = async (enabled: boolean, pct: number) => {
     const applied = await runRpc(() =>
-      rpcCall<PowerConfig>("power.set_battery_limit", {
+      rpcCall<PowerConfig>("control.set_battery_limit", {
         enabled,
         limit_pct: pct,
       })
@@ -277,38 +265,61 @@ export const App: React.FC = () => {
 
   const handleSetGpuMux = async (mode: GpuMuxMode) => {
     const status = await runRpc(() =>
-      rpcCall<GpuStatus>("gpu.set_mux_mode", { mode })
+      rpcCall<GpuStatus>("control.set_gpu_mux", { mode })
     );
     if (status) setGpuStatus(status);
   };
 
   const handleSaveLighting = async (cfg: LightingConfig) => {
     const applied = await runRpc(() =>
-      rpcCall<LightingConfig>("lighting.set_config", { config: cfg })
+      rpcCall<LightingConfig>("control.set_rgb", { config: cfg })
     );
     if (applied) setLighting(applied);
   };
 
-  const handleSaveOmenKey = async (action: OmenKeyAction) => {
-    const res = await runRpc(() =>
-      rpcCall<{ action: OmenKeyAction }>("omen_key.set_action", { action })
-    );
-    if (res) setOmenKeyAction(res.action);
+  const handleRegisterGame = async (rule: GameProfileRule) => {
+    await runRpc(() => rpcCall("profile.register_game", { rule }));
   };
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: "overview", label: "Overview", icon: <LayoutDashboard size={16} /> },
-    { id: "fans", label: "Fan & Thermal Studio", icon: <Fan size={16} /> },
-    { id: "power", label: "Power & GPU", icon: <Zap size={16} /> },
-    { id: "lighting", label: "Lighting & Keybinds", icon: <Keyboard size={16} /> },
-    { id: "diagnostics", label: "Diagnostics", icon: <Terminal size={16} /> },
-  ];
+  // Dynamically derive visible tabs strictly from CapabilityManifest
+  const navItems = useMemo(() => {
+    const items: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+      { id: "overview", label: "Overview", icon: <LayoutDashboard size={16} /> },
+    ];
+    const hasFans =
+      !capabilities ||
+      capabilities.fan_rpm_read ||
+      capabilities.fan_manual_control ||
+      capabilities.fan_curve_control;
+    if (hasFans) {
+      items.push({ id: "fans", label: "Fan & Thermal Studio", icon: <Fan size={16} /> });
+    }
+    const hasPowerOrGpu =
+      !capabilities ||
+      capabilities.cpu_tdp_control ||
+      capabilities.gpu_mux_modes.length > 0 ||
+      capabilities.battery_charge_limit;
+    if (hasPowerOrGpu) {
+      items.push({ id: "power", label: "Power & GPU", icon: <Zap size={16} /> });
+    }
+    const hasLightingOrGames =
+      !capabilities || capabilities.rgb_zones > 0 || capabilities.game_profiles;
+    if (hasLightingOrGames) {
+      items.push({
+        id: "lighting",
+        label: "RGB & Profiles",
+        icon: <Keyboard size={16} />,
+      });
+    }
+    items.push({ id: "diagnostics", label: "Diagnostics", icon: <Terminal size={16} /> });
+    return items;
+  }, [capabilities]);
 
   const titles: Record<TabId, string> = {
     overview: "System Overview",
     fans: "Fan & Thermal Studio",
     power: "Power Limits & Graphics MUX",
-    lighting: "Keyboard RGB & OMEN Key",
+    lighting: "RGB Lighting & Game Profiles",
     diagnostics: "Hardware Diagnostics",
   };
 
@@ -321,8 +332,10 @@ export const App: React.FC = () => {
             <div className="brand-diamond-inner" />
           </div>
           <div>
-            <div className="brand-title">OmenDeck</div>
-            <div className="brand-sub">Linux · omend IPC</div>
+            <div className="brand-title">Lomen</div>
+            <div className="brand-sub">
+              {capabilities?.os ? `${capabilities.os} · lomend IPC` : "lomend IPC"}
+            </div>
           </div>
         </div>
 
@@ -349,10 +362,10 @@ export const App: React.FC = () => {
                 }`}
               />
               {!connected
-                ? "omend offline"
+                ? "lomend offline"
                 : capabilities?.mock_mode
-                  ? "omend (MOCK)"
-                  : "omend live"}
+                  ? "lomend (MOCK)"
+                  : "lomend live"}
             </span>
             <Activity size={13} color="#64748b" />
           </div>
@@ -379,11 +392,13 @@ export const App: React.FC = () => {
           <div className="topbar-title">{titles[tab]}</div>
           <div className="topbar-meta">
             {doctor && (
-              <span className="badge mono">
-                BOARD {doctor.board_name}
-              </span>
+              <span className="badge mono">BOARD {doctor.board_name}</span>
             )}
-            <span className={`badge ${!connected ? "danger" : capabilities?.mock_mode ? "warn" : "ok"}`}>
+            <span
+              className={`badge ${
+                !connected ? "danger" : capabilities?.mock_mode ? "warn" : "ok"
+              }`}
+            >
               {!connected
                 ? "DAEMON DISCONNECTED"
                 : capabilities?.mock_mode
@@ -407,12 +422,12 @@ export const App: React.FC = () => {
               <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                 <AlertTriangle size={18} />
                 <div>
-                  <strong>omend daemon is not running</strong>{" "}
+                  <strong>lomend daemon is not running</strong>{" "}
                   <span className="mono" style={{ fontSize: 11.5, opacity: 0.85 }}>
                     ({socketPath})
                   </span>
                   <div style={{ fontSize: 12, opacity: 0.85, marginTop: 2 }}>
-                    Start the system daemon (<code>sudo systemctl start omend</code>) or launch local mock mode for testing.
+                    Start the system daemon or launch local mock mode for testing.
                   </div>
                 </div>
               </div>
@@ -463,6 +478,7 @@ export const App: React.FC = () => {
               profile={profile}
               reduceMotion={reduceMotion}
               onSelectProfile={(p) => void handleSelectProfile(p)}
+              onLoadHistory={loadHistory}
             />
           )}
           {tab === "fans" && (
@@ -486,10 +502,9 @@ export const App: React.FC = () => {
           {tab === "lighting" && (
             <LightingView
               lighting={lighting}
-              omenKeyAction={omenKeyAction}
               capabilities={capabilities}
               onSaveLighting={handleSaveLighting}
-              onSaveOmenKey={handleSaveOmenKey}
+              onRegisterGame={handleRegisterGame}
             />
           )}
           {tab === "diagnostics" && (

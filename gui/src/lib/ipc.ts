@@ -1,16 +1,17 @@
 import type {
+  BottleneckFlag,
   CapabilityManifest,
   DaemonLogEntry,
   DoctorReport,
   FanConfig,
+  GameProfileRule,
   GpuMuxMode,
   GpuStatus,
   LightingConfig,
-  OmenKeyAction,
   PerformanceProfile,
   PowerConfig,
   TelemetryFrame,
-} from "../../../shared/ts/ipc";
+} from "../../../shared/protocol/ts/protocol";
 
 declare global {
   interface Window {
@@ -22,7 +23,7 @@ export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 
 /**
- * Invoke a JSON-RPC 2.0 method on `omend` through the Tauri Unix socket bridge.
+ * Invoke a JSON-RPC 2.0 method on `lomend` through the Tauri IPC bridge.
  */
 export async function rpcCall<T>(
   method: string,
@@ -67,7 +68,7 @@ export async function startMockDaemon(): Promise<string> {
 export interface StreamHandlers {
   onTelemetry: (frame: TelemetryFrame) => void;
   onConnection: (info: { connected: boolean; socket: string }) => void;
-  onOmenKey?: (payload: { action: OmenKeyAction; timestamp: string }) => void;
+  onHotkey?: (payload: Record<string, unknown>) => void;
 }
 
 export async function subscribeDaemonStream(
@@ -76,16 +77,16 @@ export async function subscribeDaemonStream(
   if (isTauriRuntime()) {
     const { listen } = await import("@tauri-apps/api/event");
     const unlistenTelemetry = await listen<TelemetryFrame>(
-      "omend://telemetry",
+      "lomend://telemetry",
       (ev) => handlers.onTelemetry(ev.payload)
     );
     const unlistenConn = await listen<{ connected: boolean; socket: string }>(
-      "omend://connection",
+      "lomend://connection",
       (ev) => handlers.onConnection(ev.payload)
     );
-    const unlistenKey = await listen<{ action: OmenKeyAction; timestamp: string }>(
-      "omend://omen-key",
-      (ev) => handlers.onOmenKey?.(ev.payload)
+    const unlistenKey = await listen<Record<string, unknown>>(
+      "lomend://hotkey",
+      (ev) => handlers.onHotkey?.(ev.payload)
     );
     return () => {
       unlistenTelemetry();
@@ -97,9 +98,16 @@ export async function subscribeDaemonStream(
   // Browser-only preview fallback (when opened via `vite` outside Tauri)
   handlers.onConnection({ connected: true, socket: "browser-preview://mock" });
   const timer = window.setInterval(() => {
-    handlers.onTelemetry(sampleBrowserPreviewTelemetry());
+    const frame = sampleBrowserPreviewTelemetry();
+    previewHistory.push(frame);
+    if (previewHistory.length > 300) {
+      previewHistory.shift();
+    }
+    handlers.onTelemetry(frame);
   }, 600);
-  handlers.onTelemetry(sampleBrowserPreviewTelemetry());
+  const first = sampleBrowserPreviewTelemetry();
+  previewHistory.push(first);
+  handlers.onTelemetry(first);
   return () => window.clearInterval(timer);
 }
 
@@ -141,7 +149,7 @@ let previewPower: PowerConfig = {
   backend: "browser-preview",
 };
 let previewGpu: GpuStatus = {
-  name: "NVIDIA GeForce RTX 4070 Laptop GPU (Preview)",
+  name: "Discrete Laptop GPU (Preview)",
   driver: "565.77",
   current_mode: "hybrid",
   pending_mode: null,
@@ -161,18 +169,28 @@ let previewLighting: LightingConfig = {
     { r: 255, g: 255, b: 255 },
   ],
 };
-let previewOmenKey: OmenKeyAction = "toggle_window";
+const previewGameRules: GameProfileRule[] = [];
+const previewHistory: TelemetryFrame[] = [];
 let previewTick = 0;
 
 function sampleBrowserPreviewTelemetry(): TelemetryFrame {
   previewTick += 1;
   const t = previewTick * 0.4;
-  const mult = previewProfile === "eco" ? 0.6 : previewProfile === "performance" ? 1.15 : 0.85;
+  const mult =
+    previewProfile === "eco" ? 0.6 : previewProfile === "performance" ? 1.15 : 0.85;
   const cpuLoad = Math.min(98, Math.max(8, 42 * mult + Math.sin(t) * 18));
   const gpuLoad = Math.min(98, Math.max(4, 38 * mult + Math.cos(t * 0.7) * 16));
   const cpuTemp = Math.round((46 + cpuLoad * 0.42) * 10) / 10;
   const gpuTemp = Math.round((42 + gpuLoad * 0.38) * 10) / 10;
-  const duty = previewFan.mode === "max" ? 100 : Math.min(95, Math.max(25, Math.round(cpuTemp * 0.9)));
+  const duty =
+    previewFan.mode === "max"
+      ? 100
+      : Math.min(95, Math.max(25, Math.round(cpuTemp * 0.9)));
+  const vramUsed = Math.round(1800 + gpuLoad * 48);
+  const bottlenecks: BottleneckFlag[] = [];
+  if (cpuTemp >= 85 || gpuTemp >= 82) bottlenecks.push("THERMAL_THROTTLE");
+  if (vramUsed > 7400) bottlenecks.push("VRAM_LIMIT");
+
   return {
     timestamp: new Date().toISOString(),
     cpu_temp_c: cpuTemp,
@@ -183,17 +201,20 @@ function sampleBrowserPreviewTelemetry(): TelemetryFrame {
     gpu_load_pct: Math.round(gpuLoad * 10) / 10,
     gpu_power_w: Math.round((10 + gpuLoad * 1.05) * 10) / 10,
     gpu_clock_mhz: Math.round(1200 + gpuLoad * 12),
-    gpu_vram_used_mb: Math.round(1800 + gpuLoad * 48),
+    gpu_vram_used_mb: vramUsed,
     gpu_vram_total_mb: 8192,
     fan_cpu_rpm: duty * 56,
     fan_gpu_rpm: duty * 54,
     fan_cpu_duty_pct: duty,
     fan_gpu_duty_pct: duty,
     system_power_w: Math.round((36 + cpuLoad * 0.55 + gpuLoad * 1.05) * 10) / 10,
-    battery_pct: previewPower.battery_charge_limit_enabled ? previewPower.battery_charge_limit_pct : 98,
+    battery_pct: previewPower.battery_charge_limit_enabled
+      ? previewPower.battery_charge_limit_pct
+      : 98,
     ac_connected: true,
     profile: previewProfile,
     fan_mode: previewFan.mode,
+    bottlenecks,
     watchdog: "healthy",
   };
 }
@@ -201,74 +222,64 @@ function sampleBrowserPreviewTelemetry(): TelemetryFrame {
 function browserFallbackRpc<T>(method: string, params: Record<string, unknown>): T {
   const caps: CapabilityManifest = {
     mock_mode: true,
-    platform_profile: true,
+    os: "linux",
+    active_adapters: ["mock-thermal", "mock-power", "mock-gpu", "mock-rgb"],
+    supported_profiles: ["eco", "balanced", "performance"],
     fan_rpm_read: true,
     fan_manual_control: true,
     fan_curve_control: true,
     cpu_tdp_control: true,
+    cpu_tdp_min_w: 15,
+    cpu_tdp_max_w: 115,
     gpu_telemetry: true,
-    gpu_mux_switch: true,
+    gpu_mux_modes: ["hybrid", "dedicated", "integrated"],
     battery_charge_limit: true,
-    keyboard_rgb: true,
-    keyboard_rgb_zones: 4,
-    omen_key_listener: true,
+    rgb_zones: 4,
+    rgb_effects: ["static", "breathing", "wave", "off"],
+    game_profiles: true,
   };
   switch (method) {
-    case "system.capabilities":
+    case "system.get_capabilities":
       return caps as T;
+    case "telemetry.get_history":
+      return [...previewHistory] as T;
     case "system.doctor":
       return {
-        daemon_version: "0.1.0",
-        protocol_version: "1.0.0",
-        mock_mode: true,
-        board_vendor: "HP",
-        board_name: "8C78",
-        product_name: "OMEN Transcend 16 (Browser Preview)",
-        kernel_version: "6.12.10-arch1-1",
-        hp_wmi_loaded: true,
-        power_profiles_daemon_active: false,
-        platform_profile_path: "/sys/firmware/acpi/platform_profile",
-        available_platform_profiles: ["low-power", "balanced", "performance"],
-        hwmon_nodes: [
-          { path: "/sys/class/hwmon/hwmon3", name: "hp", sensors: ["fan1_input", "fan2_input", "pwm1", "pwm1_enable"] },
-          { path: "/sys/class/hwmon/hwmon4", name: "coretemp", sensors: ["temp1_input", "temp2_input"] },
-        ],
-        rapl_path: "/sys/class/powercap/intel-rapl:0",
-        gpu_backend: "nvidia-smi + supergfxctl",
-        rgb_backend: "hp-wmi 4-zone RGB",
-        omen_key_device: "/dev/input/event14 (HP WMI hotkeys)",
+        daemon_version: "2.0.0",
+        protocol_version: "2.0.0",
+        os: "linux",
+        kernel_or_build: "6.12.10-arch1-1",
+        board_vendor: "Generic",
+        board_name: "PREVIEW-BOARD",
+        product_name: "Lomen Browser Preview",
+        active_adapters: caps.active_adapters,
         capabilities: caps,
-        warnings: ["Running in Browser Preview fallback. Launch via `npm run tauri dev` to connect to `omend` Unix socket."],
+        warnings: [
+          "Running in Browser Preview fallback. Launch via `npm run tauri dev` to connect to `lomend` IPC.",
+        ],
       } as DoctorReport as T;
-    case "profile.get":
-      return { profile: previewProfile } as T;
-    case "profile.set":
+    case "control.set_profile":
       previewProfile = params.profile as PerformanceProfile;
       return { profile: previewProfile } as T;
-    case "fan.get_config":
+    case "control.set_fan_curve":
+      previewFan = (params.config as FanConfig) ?? previewFan;
       return previewFan as T;
-    case "fan.set_config":
-      previewFan = params.config as FanConfig;
-      return previewFan as T;
-    case "power.get_config":
-      return previewPower as T;
-    case "power.set_tdp":
+    case "control.set_cpu_tdp":
       previewPower = {
         ...previewPower,
-        cpu_pl1_watts: params.cpu_pl1_watts as number,
-        cpu_pl2_watts: params.cpu_pl2_watts as number,
+        cpu_pl1_watts: (params.cpu_pl1_watts as number) ?? previewPower.cpu_pl1_watts,
+        cpu_pl2_watts: (params.cpu_pl2_watts as number) ?? previewPower.cpu_pl2_watts,
       };
       return previewPower as T;
-    case "power.set_battery_limit":
+    case "control.set_battery_limit":
       previewPower = {
         ...previewPower,
-        battery_charge_limit_enabled: params.enabled as boolean,
-        battery_charge_limit_pct: params.limit_pct as number,
+        battery_charge_limit_enabled: Boolean(params.enabled),
+        battery_charge_limit_pct:
+          (params.limit_pct as number) ?? previewPower.battery_charge_limit_pct,
       };
       return previewPower as T;
-    case "gpu.get_status":
-      return previewGpu as T;
-    case "gpu.set_mux_mode": {
+    case "control.set_gpu_mux": {
       const m = params.mode as GpuMuxMode;
       previewGpu = {
         ...previewGpu,
@@ -277,19 +288,24 @@ function browserFallbackRpc<T>(method: string, params: Record<string, unknown>):
       };
       return previewGpu as T;
     }
-    case "lighting.get_config":
+    case "control.set_rgb":
+      previewLighting = (params.config as LightingConfig) ?? previewLighting;
       return previewLighting as T;
-    case "lighting.set_config":
-      previewLighting = params.config as LightingConfig;
-      return previewLighting as T;
-    case "omen_key.get_action":
-      return { action: previewOmenKey } as T;
-    case "omen_key.set_action":
-      previewOmenKey = params.action as OmenKeyAction;
-      return { action: previewOmenKey } as T;
+    case "profile.register_game": {
+      const rule = params.rule as GameProfileRule;
+      const idx = previewGameRules.findIndex((r) => r.id === rule.id);
+      if (idx >= 0) previewGameRules[idx] = rule;
+      else previewGameRules.push(rule);
+      return { registered: rule, total: previewGameRules.length } as T;
+    }
     case "logs.recent":
       return [
-        { timestamp: new Date().toISOString(), level: "INFO", target: "omend", message: "Preview mode active" },
+        {
+          timestamp: new Date().toISOString(),
+          level: "INFO",
+          target: "lomend",
+          message: "Preview mode active",
+        },
       ] as DaemonLogEntry[] as T;
     default:
       return {} as T;

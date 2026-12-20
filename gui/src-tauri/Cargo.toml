@@ -14,4 +14,4 @@ tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.42", features = ["full"] }
-omend-ipc = { path = "../../shared/omend-ipc" }
+lomen-protocol = { path = "../../shared/protocol" }

@@ -3,12 +3,16 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use omend_ipc::{
-    methods, RpcNotification, RpcRequest, RpcResponse, DEFAULT_SOCKET_PATH, SOCKET_ENV_VAR,
+use lomen_protocol::{
+    methods, RpcNotification, RpcRequest, RpcResponse, LINUX_DEFAULT_SOCKET, SOCKET_ENV_VAR,
 };
+#[cfg(windows)]
+use lomen_protocol::WINDOWS_DEFAULT_PIPE;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::UnixStream;
 
 static NEXT_REQ_ID: AtomicU64 = AtomicU64::new(1);
@@ -24,41 +28,59 @@ pub fn resolve_socket_path() -> PathBuf {
             return PathBuf::from(env_path);
         }
     }
-    let mock_path = PathBuf::from("/tmp/omend-mock.sock");
-    if mock_path.exists() {
-        return mock_path;
+    #[cfg(windows)]
+    {
+        return PathBuf::from(WINDOWS_DEFAULT_PIPE);
     }
-    PathBuf::from(DEFAULT_SOCKET_PATH)
+    #[cfg(unix)]
+    {
+        let mock_path = PathBuf::from("/tmp/lomend-mock.sock");
+        if std::os::unix::net::UnixStream::connect(&mock_path).is_ok() {
+            return mock_path;
+        }
+        PathBuf::from(LINUX_DEFAULT_SOCKET)
+    }
 }
 
-/// Spawn a local `omend --mock` process for safe unprivileged testing when no daemon is running.
+/// Spawn a local `lomend --mock` process for safe unprivileged testing when no daemon is running.
 pub fn spawn_local_mock_daemon() -> Result<String, String> {
-    let mock_socket = "/tmp/omend-mock.sock";
-    if PathBuf::from(mock_socket).exists() {
-        return Ok(mock_socket.to_string());
+    let mock_socket = "/tmp/lomend-mock.sock";
+    #[cfg(unix)]
+    {
+        if std::os::unix::net::UnixStream::connect(mock_socket).is_ok() {
+            return Ok(mock_socket.to_string());
+        }
+        if PathBuf::from(mock_socket).exists() {
+            let _ = std::fs::remove_file(mock_socket);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if PathBuf::from(mock_socket).exists() {
+            return Ok(mock_socket.to_string());
+        }
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("omend"));
-            // Typical workspace layout: gui/src-tauri/target/debug/omendeck -> ../../../target/debug/omend
-            candidates.push(dir.join("../../../../target/debug/omend"));
-            candidates.push(dir.join("../../../../target/release/omend"));
+            candidates.push(dir.join("lomend"));
+            candidates.push(dir.join("../../../../target/debug/lomend"));
+            candidates.push(dir.join("../../../../target/release/lomend"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("target/debug/omend"));
-        candidates.push(cwd.join("../target/debug/omend"));
-        candidates.push(cwd.join("target/release/omend"));
-        candidates.push(cwd.join("../target/release/omend"));
+        candidates.push(cwd.join("target/debug/lomend"));
+        candidates.push(cwd.join("../target/debug/lomend"));
+        candidates.push(cwd.join("target/release/lomend"));
+        candidates.push(cwd.join("../target/release/lomend"));
     }
-    candidates.push(PathBuf::from("omend"));
+    candidates.push(PathBuf::from("lomend"));
 
     let bin = candidates
         .into_iter()
-        .find(|p| p.as_os_str() == "omend" || p.exists())
-        .ok_or_else(|| "Could not locate `omend` binary. Run `cargo build -p omend` first.".to_string())?;
+        .find(|p| p.as_os_str() == "lomend" || p.exists())
+        .ok_or_else(|| "Could not locate `lomend` binary. Run `cargo build -p lomend` first.".to_string())?;
 
     Command::new(&bin)
         .args(["--mock", "--socket", mock_socket])
@@ -71,11 +93,12 @@ pub fn spawn_local_mock_daemon() -> Result<String, String> {
     Ok(mock_socket.to_string())
 }
 
+#[cfg(unix)]
 pub async fn send_rpc(method: &str, params: Value) -> Result<Value, String> {
     let socket = resolve_socket_path();
     let stream = UnixStream::connect(&socket).await.map_err(|e| {
         format!(
-            "Cannot connect to omend at {}: {e}",
+            "Cannot connect to lomend at {}: {e}",
             socket.display()
         )
     })?;
@@ -99,7 +122,7 @@ pub async fn send_rpc(method: &str, params: Value) -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?;
     if n == 0 {
-        return Err("omend closed IPC connection unexpectedly".to_string());
+        return Err("lomend closed IPC connection unexpectedly".to_string());
     }
 
     let resp: RpcResponse = serde_json::from_str(line.trim()).map_err(|e| e.to_string())?;
@@ -109,7 +132,17 @@ pub async fn send_rpc(method: &str, params: Value) -> Result<Value, String> {
     Ok(resp.result.unwrap_or(Value::Null))
 }
 
+#[cfg(windows)]
+pub async fn send_rpc(_method: &str, _params: Value) -> Result<Value, String> {
+    let pipe = resolve_socket_path();
+    Err(format!(
+        "Windows Named Pipe IPC client stub ({}) not yet implemented",
+        pipe.display()
+    ))
+}
+
 /// Auto-reconnecting telemetry & event stream subscriber that forwards daemon notifications to the GUI.
+#[cfg(unix)]
 pub fn spawn_event_stream(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -118,7 +151,7 @@ pub fn spawn_event_stream(app: AppHandle) {
                 Ok(stream) => {
                     IS_CONNECTED.store(true, Ordering::Relaxed);
                     let _ = app.emit(
-                        "omend://connection",
+                        "lomend://connection",
                         json!({ "connected": true, "socket": socket.display().to_string() }),
                     );
 
@@ -146,13 +179,13 @@ pub fn spawn_event_stream(app: AppHandle) {
                                 {
                                     match notif.method.as_str() {
                                         methods::NOTIFY_TELEMETRY => {
-                                            let _ = app.emit("omend://telemetry", notif.params);
+                                            let _ = app.emit("lomend://telemetry", notif.params);
                                         }
                                         methods::NOTIFY_WATCHDOG => {
-                                            let _ = app.emit("omend://watchdog", notif.params);
+                                            let _ = app.emit("lomend://watchdog", notif.params);
                                         }
-                                        methods::NOTIFY_OMEN_KEY => {
-                                            let _ = app.emit("omend://omen-key", notif.params);
+                                        methods::NOTIFY_HOTKEY => {
+                                            let _ = app.emit("lomend://hotkey", notif.params);
                                         }
                                         _ => {}
                                     }
@@ -163,14 +196,14 @@ pub fn spawn_event_stream(app: AppHandle) {
 
                     IS_CONNECTED.store(false, Ordering::Relaxed);
                     let _ = app.emit(
-                        "omend://connection",
+                        "lomend://connection",
                         json!({ "connected": false, "socket": socket.display().to_string() }),
                     );
                 }
                 Err(_) => {
                     IS_CONNECTED.store(false, Ordering::Relaxed);
                     let _ = app.emit(
-                        "omend://connection",
+                        "lomend://connection",
                         json!({ "connected": false, "socket": socket.display().to_string() }),
                     );
                 }
@@ -178,5 +211,17 @@ pub fn spawn_event_stream(app: AppHandle) {
 
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    });
+}
+
+#[cfg(windows)]
+pub fn spawn_event_stream(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let pipe = resolve_socket_path();
+        IS_CONNECTED.store(false, Ordering::Relaxed);
+        let _ = app.emit(
+            "lomend://connection",
+            json!({ "connected": false, "socket": pipe.display().to_string() }),
+        );
     });
 }
